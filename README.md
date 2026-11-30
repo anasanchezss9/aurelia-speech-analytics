@@ -40,6 +40,16 @@ Na escala de um milhão de consultoras, a estimativa é passar de 52% para cerca
 85% do valor em fraude encontrado com a mesma equipe, cerca de R$ 3,3 mi por ano
 (premissas no deck, `docs/deck-aurelia-chamados-falta.pdf`).
 
+## Apresentação
+
+- [`docs/deck-aurelia-chamados-falta.pdf`](docs/deck-aurelia-chamados-falta.pdf): o deck em
+  português, em PDF.
+- [`docs/apresentacao/`](docs/apresentacao/): o deck em HTML (slides em inglês) com a demo
+  completa em vídeo no slide 8 (2 min, legendas em português) e o pitch de cada slide nas notas.
+  O GitHub não abre HTML: baixe a pasta inteira (o vídeo e as `fontes/` ficam ao lado do
+  HTML) e abra o `deck-aurelia-en.html` no navegador. As setas passam os slides, `N` mostra as
+  notas e `F` põe em tela cheia.
+
 ## Arquitetura
 
 Uma jornada só: áudio, texto e tabelas operacionais sintéticas → **Lakeflow** (bronze,
