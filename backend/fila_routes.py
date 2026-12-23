@@ -1,14 +1,14 @@
-"""Fila de investigação: o analista lê a fila priorizada e registra a decisão.
+"""Investigation queue: the analyst reads the prioritized queue and records the decision.
 
-Endpoints (prefixo /api/fila):
-  GET  /api/fila                       - chamados abertos em ordem de score, com a decisão vigente
-  GET  /api/fila/resumo                - contagens para o topo da tela
-  GET  /api/fila/{chamado_id}          - um chamado, com a transcrição e o histórico de decisões
-  POST /api/fila/{chamado_id}/decisao  - grava a decisão do analista
+Endpoints (prefix /api/fila):
+  GET  /api/fila                       - open claims in score order, with the current decision
+  GET  /api/fila/resumo                - counts for the top of the screen
+  GET  /api/fila/{chamado_id}          - one claim, with the transcript and the decision history
+  POST /api/fila/{chamado_id}/decisao  - saves the analyst's decision
 
-A fila e as decisões moram no Lakebase: leitura sem acordar o warehouse, escrita
-transacional. A transcrição completa fica no lakehouse e vem pelo warehouse, só
-quando o analista abre o chamado.
+The queue and the decisions live in Lakebase: reads without waking up the warehouse,
+transactional writes. The full transcript stays in the lakehouse and comes through
+the warehouse, only when the analyst opens the claim.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from lakebase import conexao
 from portal_routes import CATALOG, SCHEMA, _rows_to_dicts, _sql
+from traducao import traduzir
 
 logger = logging.getLogger("fila")
 router = APIRouter(prefix="/api/fila", tags=["fila"])
@@ -48,7 +49,7 @@ def _lista(v: Any) -> list[str]:
 
 
 def _analista(request: Request) -> str:
-    # O proxy do Databricks Apps repassa quem está logado.
+    # The Databricks Apps proxy forwards who is logged in.
     return (request.headers.get("x-forwarded-email")
             or request.headers.get("x-forwarded-preferred-username")
             or "analista-desconhecido")
@@ -100,12 +101,14 @@ def detalhe(chamado_id: str) -> dict:
     with conexao() as conn:
         chamado = conn.execute(f"SELECT * FROM {FILA} WHERE chamado_id = %s", [chamado_id]).fetchone()
         if not chamado:
-            raise HTTPException(404, f"Chamado {chamado_id} não está na fila")
+            raise HTTPException(404, f"Claim {chamado_id} is not in the queue")
         historico = conn.execute(
             f"SELECT decisao, analista, comentario, score_no_momento, decidido_em "
             f"FROM {DECISOES} WHERE chamado_id = %s ORDER BY decidido_em DESC", [chamado_id]).fetchall()
     for campo in ("sinais_relato", "indicadores_ligacao", "produtos_citados"):
         chamado[campo] = _lista(chamado.get(campo))
+    resumo, *indicadores = traduzir([chamado.get("resumo_ligacao"), *chamado["indicadores_ligacao"]])
+    chamado["resumo_ligacao"], chamado["indicadores_ligacao"] = resumo, indicadores
 
     chamado["transcricao"] = None
     chamado["tem_audio"] = False
@@ -118,7 +121,7 @@ def detalhe(chamado_id: str) -> dict:
                 chamado["transcricao"] = r[0]["full_text"]
                 chamado["tem_audio"] = r[0]["origem"] == "audio"
         except HTTPException:
-            logger.warning("Transcrição de %s indisponível", chamado["call_id"])
+            logger.warning("Transcript for %s unavailable", chamado["call_id"])
     chamado["historico"] = historico
     return chamado
 
@@ -130,7 +133,7 @@ def decidir(chamado_id: str, corpo: DecisaoIn, request: Request) -> dict:
             f"SELECT score_fraude, modelo_versao, call_id FROM {FILA} WHERE chamado_id = %s",
             [chamado_id]).fetchone()
         if not chamado:
-            raise HTTPException(404, f"Chamado {chamado_id} não está na fila")
+            raise HTTPException(404, f"Claim {chamado_id} is not in the queue")
         nova = conn.execute(
             f"""INSERT INTO {DECISOES}
                   (chamado_id, decisao, analista, comentario, score_no_momento, modelo_versao, tinha_ligacao, origem)
@@ -139,5 +142,5 @@ def decidir(chamado_id: str, corpo: DecisaoIn, request: Request) -> dict:
             [chamado_id, corpo.decisao, _analista(request), corpo.comentario,
              chamado["score_fraude"], chamado["modelo_versao"], chamado["call_id"] is not None]).fetchone()
         conn.commit()
-    logger.info("Decisão %s em %s por %s", corpo.decisao, chamado_id, _analista(request))
+    logger.info("Decision %s on %s by %s", corpo.decisao, chamado_id, _analista(request))
     return {"chamado_id": chamado_id, "decisao": corpo.decisao, **nova}

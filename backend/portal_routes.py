@@ -1,22 +1,22 @@
-"""Rotas do portal de análise de áudios da Aurélia.
+"""Routes for the Aurélia audio analysis portal.
 
-Endpoints (prefixo /api/portal):
-  POST /api/portal/upload         - upload de áudio (.wav/.mp3/.m4a) para o volume
-  POST /api/portal/process        - dispara o job diário (pipeline, pontuação, fila no Lakebase)
-  GET  /api/portal/processing     - status da última execução do pipeline
-  GET  /api/portal/calls          - lista chamadas com insights (filtros via query)
-  GET  /api/portal/calls/{id}     - detalhe de uma chamada
-  GET  /api/portal/audio/{id}     - stream do .wav/.mp3 do volume
-  GET  /api/portal/dashboard      - KPIs agregados pra o painel central
+Endpoints (prefix /api/portal):
+  POST /api/portal/upload         - upload audio (.wav/.mp3/.m4a) to the volume
+  POST /api/portal/process        - triggers the daily job (pipeline, scoring, Lakebase queue)
+  GET  /api/portal/processing     - status of the last pipeline run
+  GET  /api/portal/calls          - lists calls with insights (filters via query)
+  GET  /api/portal/calls/{id}     - detail of one call
+  GET  /api/portal/audio/{id}     - streams the .wav/.mp3 from the volume
+  GET  /api/portal/dashboard      - aggregated KPIs for the main dashboard
 
-Premissas:
-- O app roda como Databricks App, com OAuth automático via WorkspaceClient.
-- Tabelas e volume vivem em ${CATALOG}.${SCHEMA}.* (config via env).
-- O processamento é o job `aurelia-speech-diario` (PORTAL_JOB_ID), disparado pela
-  Jobs API: o pipeline Lakeflow pega os áudios novos do volume, inclusive os do
-  upload, e a fila é pontuada e sincronizada com o Lakebase no mesmo run.
-- O volume é acessado pela Files API, não pelo filesystem: o container do app
-  não monta /Volumes, então open()/os.path.exists() ali sempre falham.
+Assumptions:
+- The app runs as a Databricks App, with automatic OAuth via WorkspaceClient.
+- Tables and volume live in ${CATALOG}.${SCHEMA}.* (configured via env).
+- Processing is the `aurelia-speech-diario` job (PORTAL_JOB_ID), triggered through
+  the Jobs API: the Lakeflow pipeline picks up new audio from the volume, including
+  uploads, and the queue is scored and synced to Lakebase in the same run.
+- The volume is accessed through the Files API, not the filesystem: the app
+  container does not mount /Volumes, so open()/os.path.exists() there always fail.
 """
 
 from __future__ import annotations
@@ -37,6 +37,8 @@ from fastapi import APIRouter, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from traducao import traduzir
+
 logger = logging.getLogger("portal")
 
 router = APIRouter(prefix="/api/portal", tags=["portal"])
@@ -50,11 +52,11 @@ TABLE_BRONZE = os.getenv("PORTAL_TABLE_BRONZE", "bronze_audio_files")
 TABLE_SILVER = os.getenv("PORTAL_TABLE_SILVER", "silver_transcripts")
 TABLE_GOLD = os.getenv("PORTAL_TABLE_GOLD", "gold_call_insights")
 TABLE_TEXTO = os.getenv("PORTAL_TABLE_TEXTO", "bronze_transcricoes_texto")
-WAREHOUSE_ID = os.getenv("PORTAL_WAREHOUSE_ID", "")  # SQL Warehouse pro app ler
+WAREHOUSE_ID = os.getenv("PORTAL_WAREHOUSE_ID", "")  # SQL Warehouse the app reads from
 JOB_ID = int(os.getenv("PORTAL_JOB_ID", "0"))
 
-# A bronze do pipeline declarativo guarda só o ponteiro do arquivo. Formato e
-# origem saem do caminho: o upload grava em /uploads, a gravação em /recordings.
+# The declarative pipeline's bronze table only stores the file pointer. Format and
+# source come from the path: uploads are written to /uploads, recordings to /recordings.
 BRONZE = (
     "(SELECT call_id, audio_path, ingested_at, "
     r"lower(regexp_extract(audio_path, '\.([a-zA-Z0-9]+)$', 1)) AS audio_format, "
@@ -68,20 +70,20 @@ UPLOADS_SUBDIR = "uploads"
 RECORDINGS_SUBDIR = "recordings"
 
 ALLOWED_EXT = {".wav", ".mp3", ".m4a"}
-MAX_UPLOAD_BYTES = 200 * 1024 * 1024  # 200MB / áudio
+MAX_UPLOAD_BYTES = 200 * 1024 * 1024  # 200MB / audio file
 
 _w: WorkspaceClient | None = None
 
 
 def workspace() -> WorkspaceClient:
-    """Lazy singleton — a auth do App é injetada em runtime."""
+    """Lazy singleton — the App's auth is injected at runtime."""
     global _w
     if _w is None:
         _w = WorkspaceClient()
     return _w
 
 
-# ---------- State (em memória, suficiente pra demo single-instance) ----------
+# ---------- State (in memory, enough for a single-instance demo) ----------
 
 _processing_state: dict[str, Any] = {
     "status": "idle",  # idle | running | success | failed
@@ -98,28 +100,28 @@ _processing_lock = threading.Lock()
 
 
 def _safe_filename(name: str) -> str:
-    """Remove path traversal e caracteres perigosos."""
-    base = Path(name).name  # remove diretórios
+    """Removes path traversal and dangerous characters."""
+    base = Path(name).name  # strips directories
     base = re.sub(r"[^A-Za-z0-9._-]", "_", base)
     return base or "audio"
 
 
 def _volume_tamanho(caminho: str) -> int:
-    """Tamanho em bytes de um arquivo do volume, via Files API."""
+    """Size in bytes of a volume file, via the Files API."""
     md = workspace().files.get_metadata(caminho)
     return int(md.content_length or 0)
 
 
 def _volume_leitura(caminho: str, inicio: int | None = None, fim: int | None = None):
-    """Abre um arquivo do volume para leitura, opcionalmente só uma faixa.
+    """Opens a volume file for reading, optionally only a byte range.
 
-    O container do Databricks App não tem o volume montado como filesystem — um
-    `open("/Volumes/...")` aqui dá FileNotFoundError, mesmo com as permissões
-    certas no Unity Catalog. Todo acesso a áudio passa pela Files API.
+    The Databricks App container does not have the volume mounted as a filesystem —
+    an `open("/Volumes/...")` here raises FileNotFoundError, even with the right
+    Unity Catalog permissions. All audio access goes through the Files API.
 
-    Usamos `api_client.do` em vez de `files.download` porque só assim dá para
-    repassar o header Range: sem ele o `<audio>` do browser não consegue dar
-    seek e trava em arquivos grandes.
+    We use `api_client.do` instead of `files.download` because it is the only way
+    to pass the Range header through: without it the browser's `<audio>` cannot
+    seek and hangs on large files.
     """
     cabecalhos = {}
     if inicio is not None:
@@ -134,11 +136,11 @@ def _volume_leitura(caminho: str, inicio: int | None = None, fim: int | None = N
 
 
 def _sql(stmt: str, parameters: Optional[list[dict]] = None) -> dict:
-    """Executa SQL via Statement Execution API."""
+    """Runs SQL via the Statement Execution API."""
     if not WAREHOUSE_ID:
         raise HTTPException(
             status_code=500,
-            detail="PORTAL_WAREHOUSE_ID não configurado no app.yaml",
+            detail="PORTAL_WAREHOUSE_ID is not configured in app.yaml",
         )
     w = workspace()
     payload: dict[str, Any] = {
@@ -165,7 +167,7 @@ def _sql(stmt: str, parameters: Optional[list[dict]] = None) -> dict:
 
 
 def _rows_to_dicts(res: dict) -> list[dict]:
-    """Converte um resultado da Statement API em list[dict]."""
+    """Converts a Statement API result into list[dict]."""
     cols = [c["name"] for c in res.get("manifest", {}).get("schema", {}).get("columns", [])]
     data = res.get("result", {}).get("data_array") or []
     out = []
@@ -224,7 +226,7 @@ class CallDetail(CallSummary):
     emotion: Optional[str] = None
     intent: Optional[str] = None
     topics: list[str] = []
-    # Autodeclarado pelo modelo, não calibrado — ver rótulo na tela de detalhe.
+    # Self-reported by the model, not calibrated — see the label on the detail screen.
     fraude_confianca: Optional[float] = None
     fraude_indicadores: list[str] = []
     produtos_faltantes: list[str] = []
@@ -255,20 +257,20 @@ class DashboardOut(BaseModel):
 
 @router.post("/upload", response_model=UploadOut)
 async def upload_audio(file: UploadFile) -> UploadOut:
-    """Recebe um áudio do portal e salva em /Volumes/.../uploads/<filename>."""
+    """Receives an audio file from the portal and saves it to /Volumes/.../uploads/<filename>."""
     name = _safe_filename(file.filename or "audio")
     ext = Path(name).suffix.lower()
     if ext not in ALLOWED_EXT:
         raise HTTPException(
             status_code=400,
-            detail=f"Formato {ext!r} não suportado. Aceito: {sorted(ALLOWED_EXT)}",
+            detail=f"Format {ext!r} not supported. Accepted: {sorted(ALLOWED_EXT)}",
         )
 
     target_path = f"{VOLUME_PATH}/{UPLOADS_SUBDIR}/{name}"
 
-    # O arquivo passa por um temporário local antes de subir pela Files API: o
-    # volume não é filesystem dentro do app, e assim o limite de tamanho é
-    # aplicado durante a leitura, sem carregar o áudio inteiro em memória.
+    # The file goes through a local temp file before being uploaded via the Files
+    # API: the volume is not a filesystem inside the app, and this way the size limit
+    # is enforced while reading, without loading the whole audio into memory.
     total = 0
     try:
         with tempfile.NamedTemporaryFile(suffix=ext) as buffer:
@@ -280,7 +282,7 @@ async def upload_audio(file: UploadFile) -> UploadOut:
                 if total > MAX_UPLOAD_BYTES:
                     raise HTTPException(
                         status_code=413,
-                        detail=f"Arquivo > {MAX_UPLOAD_BYTES // (1024*1024)}MB",
+                        detail=f"File > {MAX_UPLOAD_BYTES // (1024*1024)}MB",
                     )
                 buffer.write(chunk)
             buffer.flush()
@@ -289,8 +291,8 @@ async def upload_audio(file: UploadFile) -> UploadOut:
     except HTTPException:
         raise
     except Exception as e:
-        logger.exception("Falha no upload de %s", name)
-        raise HTTPException(status_code=500, detail=f"Falha no upload: {e}")
+        logger.exception("Upload of %s failed", name)
+        raise HTTPException(status_code=500, detail=f"Upload failed: {e}")
 
     call_id = Path(name).stem
     logger.info("Upload OK: %s (%d bytes) -> %s", name, total, target_path)
@@ -304,7 +306,7 @@ async def upload_audio(file: UploadFile) -> UploadOut:
 
 
 def _count_pending_audios() -> int:
-    """Conta quantos arquivos no volume ainda não estão na bronze."""
+    """Counts how many files in the volume are not yet in bronze."""
     try:
         res = _sql(
             f"""
@@ -325,23 +327,23 @@ def _count_pending_audios() -> int:
         rows = _rows_to_dicts(res)
         return int(rows[0]["n"]) if rows else 0
     except Exception as e:
-        logger.warning("Não foi possível contar pendentes: %s", e)
+        logger.warning("Could not count pending files: %s", e)
         return 0
 
 
 def _run_pipeline_async(run_id_holder: dict[str, Any]) -> None:
-    """Dispara o job diário e acompanha até terminar, em background."""
+    """Triggers the daily job and follows it until it finishes, in the background."""
     w = workspace()
     try:
         if not JOB_ID:
-            raise RuntimeError("PORTAL_JOB_ID não configurado no app.yaml")
+            raise RuntimeError("PORTAL_JOB_ID is not configured in app.yaml")
         run = w.jobs.run_now(job_id=JOB_ID)
         run_id_holder["run_id"] = run.run_id
         with _processing_lock:
             _processing_state["run_id"] = run.run_id
-            _processing_state["message"] = "Pipeline, pontuação e fila em andamento…"
+            _processing_state["message"] = "Pipeline, scoring and queue in progress…"
 
-        run.result()  # bloqueia até o estado terminal
+        run.result()  # blocks until a terminal state
 
         final = w.jobs.get_run(run.run_id)
         result_state = (final.state.result_state.value if final.state and final.state.result_state else "UNKNOWN")
@@ -349,9 +351,9 @@ def _run_pipeline_async(run_id_holder: dict[str, Any]) -> None:
             _processing_state["status"] = "success" if result_state == "SUCCESS" else "failed"
             _processing_state["finished_at"] = datetime.utcnow().isoformat()
             _processing_state["message"] = f"Job {result_state}"
-        logger.info("Job terminou: %s", result_state)
+        logger.info("Job finished: %s", result_state)
     except Exception as e:
-        logger.exception("Falha rodando o job")
+        logger.exception("Job run failed")
         with _processing_lock:
             _processing_state["status"] = "failed"
             _processing_state["finished_at"] = datetime.utcnow().isoformat()
@@ -360,27 +362,27 @@ def _run_pipeline_async(run_id_holder: dict[str, Any]) -> None:
 
 @router.post("/process", response_model=ProcessOut)
 def trigger_processing() -> ProcessOut:
-    """Dispara o pipeline (assíncrono). Apenas 1 execução por vez."""
+    """Triggers the pipeline (asynchronous). Only 1 run at a time."""
     with _processing_lock:
         if _processing_state["status"] == "running":
             return ProcessOut(
                 status="already_running",
                 run_id=_processing_state.get("run_id"),
-                message="Já existe um processamento em andamento.",
+                message="A processing run is already in progress.",
             )
         _processing_state.update(
             status="running",
             run_id=None,
             started_at=datetime.utcnow().isoformat(),
             finished_at=None,
-            message="Disparando pipeline…",
+            message="Triggering pipeline…",
             audios_pending_at_start=_count_pending_audios(),
         )
 
     holder: dict[str, Any] = {}
     t = threading.Thread(target=_run_pipeline_async, args=(holder,), daemon=True)
     t.start()
-    return ProcessOut(status="started", message="Pipeline disparado em background.")
+    return ProcessOut(status="started", message="Pipeline triggered in the background.")
 
 
 @router.get("/processing", response_model=ProcessingStatusOut)
@@ -397,8 +399,8 @@ def list_calls(
     source: Optional[str] = None,
     only_analyzed: bool = False,
 ) -> list[CallSummary]:
-    """Lista chamadas com seus insights. Bronze LEFT JOIN gold pra mostrar
-    também os áudios ainda em processamento."""
+    """Lists calls with their insights. Bronze LEFT JOIN gold so audio files
+    still being processed show up too."""
     where = []
     if tipo_problema:
         where.append(f"g.tipo_problema = '{tipo_problema}'")
@@ -444,7 +446,7 @@ def _parse_array(v: Any) -> list[str]:
     if isinstance(v, list):
         return [str(x) for x in v]
     if isinstance(v, str):
-        # Pode vir como JSON-array string OU CSV
+        # May come as a JSON-array string OR CSV
         try:
             j = json.loads(v)
             if isinstance(j, list):
@@ -459,7 +461,7 @@ def _parse_array(v: Any) -> list[str]:
 
 @router.get("/calls/{call_id}", response_model=CallDetail)
 def get_call(call_id: str) -> CallDetail:
-    """Detalhe de uma chamada — usado pelo drill-down."""
+    """Detail of one call — used by the drill-down."""
     res = _sql(
         f"""
         SELECT
@@ -488,8 +490,14 @@ def get_call(call_id: str) -> CallDetail:
     )
     rows = _rows_to_dicts(res)
     if not rows:
-        raise HTTPException(status_code=404, detail=f"Call {call_id} não encontrada")
+        raise HTTPException(status_code=404, detail=f"Call {call_id} not found")
     r = rows[0]
+    topics = _parse_array(r.get("topics_json"))
+    indicadores = _parse_array(r.get("fraude_indicadores_json"))
+    livres = [r.get("summary"), r.get("next_action"), r.get("compliance_reason"), r.get("emotion")]
+    traduzidos = traduzir(livres + topics + indicadores)
+    r["summary"], r["next_action"], r["compliance_reason"], r["emotion"] = traduzidos[:4]
+    topics, indicadores = traduzidos[4:4 + len(topics)], traduzidos[4 + len(topics):]
     return CallDetail(
         call_id=r["call_id"],
         audio_path=r["audio_path"],
@@ -513,21 +521,21 @@ def get_call(call_id: str) -> CallDetail:
         churn_risk=r.get("churn_risk"),
         compliance_ok=r.get("compliance_ok"),
         compliance_reason=r.get("compliance_reason"),
-        topics=_parse_array(r.get("topics_json")),
-        fraude_indicadores=_parse_array(r.get("fraude_indicadores_json")),
+        topics=topics,
+        fraude_indicadores=indicadores,
         produtos_faltantes=_parse_array(r.get("produtos_faltantes_json")),
     )
 
 
 @router.get("/audio/{call_id}")
 def stream_audio(call_id: str, request: Request):
-    """Stream do arquivo de áudio diretamente do volume.
+    """Streams the audio file directly from the volume.
 
-    Implementa HTTP Range Requests (RFC 7233) — sem isso o `<audio>` do
-    browser não consegue fazer seek nem tocar arquivos grandes (>20 MB)
-    porque ele não dá play até ter o arquivo inteiro em memória.
+    Implements HTTP Range Requests (RFC 7233) — without it the browser's
+    `<audio>` cannot seek or play large files (>20 MB) because it won't
+    start playback until the whole file is in memory.
     """
-    # Acha o path real via bronze (evita path traversal)
+    # Find the real path via bronze (prevents path traversal)
     res = _sql(
         f"""
         SELECT regexp_replace(audio_path, '^dbfs:', '') AS path,
@@ -539,7 +547,7 @@ def stream_audio(call_id: str, request: Request):
     )
     rows = _rows_to_dicts(res)
     if not rows:
-        raise HTTPException(status_code=404, detail="Áudio não encontrado")
+        raise HTTPException(status_code=404, detail="Audio not found")
     path = rows[0]["path"]
     fmt = rows[0].get("audio_format") or "wav"
     media_type = {
@@ -549,18 +557,18 @@ def stream_audio(call_id: str, request: Request):
     }.get(fmt, "application/octet-stream")
 
     if not path:
-        raise HTTPException(status_code=404, detail="Áudio sem caminho na bronze")
+        raise HTTPException(status_code=404, detail="Audio has no path in bronze")
     try:
         file_size = _volume_tamanho(path)
     except Exception as e:
-        logger.exception("Áudio %s não acessível no volume", path)
-        raise HTTPException(status_code=404, detail=f"Arquivo {path} não está no volume: {e}")
+        logger.exception("Audio %s not accessible in the volume", path)
+        raise HTTPException(status_code=404, detail=f"File {path} is not in the volume: {e}")
 
     range_header = request.headers.get("range") or request.headers.get("Range")
 
-    # Caso 1: cliente NÃO pediu range -> mandamos o arquivo inteiro, mas
-    # ainda assim sinalizamos que aceitamos ranges (alguns browsers
-    # avaliam o header antes de tocar e só dão play se ver Accept-Ranges).
+    # Case 1: client did NOT request a range -> we send the whole file, but
+    # still signal that we accept ranges (some browsers check the header
+    # before playing and only start playback if they see Accept-Ranges).
     if not range_header:
         def iter_full():
             fonte = _volume_leitura(path)
@@ -583,19 +591,19 @@ def stream_audio(call_id: str, request: Request):
             },
         )
 
-    # Caso 2: cliente pediu range "bytes=start-end"
+    # Case 2: client requested range "bytes=start-end"
     try:
         units, _, rng = range_header.partition("=")
         if units.strip().lower() != "bytes":
-            raise ValueError("apenas bytes")
+            raise ValueError("bytes only")
         start_s, _, end_s = rng.partition("-")
         start = int(start_s) if start_s else 0
         end = int(end_s) if end_s else file_size - 1
         if start < 0 or start >= file_size:
-            raise ValueError("start fora do arquivo")
+            raise ValueError("start outside the file")
         end = min(end, file_size - 1)
     except Exception:
-        # Range header malformado -> 416 Range Not Satisfiable
+        # Malformed Range header -> 416 Range Not Satisfiable
         raise HTTPException(
             status_code=416,
             detail="Range Not Satisfiable",
@@ -632,8 +640,8 @@ def stream_audio(call_id: str, request: Request):
 
 @router.get("/dashboard", response_model=DashboardOut)
 def dashboard() -> DashboardOut:
-    """KPIs + agregações para o painel central."""
-    # KPIs principais
+    """KPIs + aggregations for the main dashboard."""
+    # Main KPIs
     res_kpi = _sql(
         f"""
         SELECT
@@ -688,7 +696,7 @@ def dashboard() -> DashboardOut:
     )
     top_cons = _rows_to_dicts(res_cons)
 
-    # Top produtos faltantes — explode o array
+    # Top missing products — explodes the array
     res_prod = _sql(
         f"""
         SELECT produto, count(*) AS n

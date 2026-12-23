@@ -1,10 +1,10 @@
-"""Cliente para o endpoint de Model Serving do Whisper.
+"""Client for the Whisper Model Serving endpoint.
 
-Suporta 2 dialetos de pyfunc:
+Supports 2 pyfunc dialects:
   - 'audio_b64' + 'language' -> {text, language, duration}
-  - 'audio'                  -> string com a transcrição direta (o endpoint deste repo)
+  - 'audio'                  -> string with the transcript directly (this repo's endpoint)
 
-A escolha é controlada via env WHISPER_SCHEMA (default: 'simple').
+The choice is controlled via the WHISPER_SCHEMA env var (default: 'simple').
 """
 
 from __future__ import annotations
@@ -44,21 +44,21 @@ class WhisperClient:
 
     def transcribe(self, audio_bytes: bytes, language: str = "pt") -> TranscriptionResult:
         """
-        Recebe os bytes brutos de um áudio (WebM/Opus do MediaRecorder, ou
-        WAV/MP3/M4A) e devolve a transcrição.
+        Receives the raw bytes of an audio file (WebM/Opus from MediaRecorder, or
+        WAV/MP3/M4A) and returns the transcript.
 
-        Para WebM/Opus convertemos pra WAV no app porque o container do
-        Model Serving usa libsndfile que não suporta WebM/Opus.
-        Para WAV/MP3/M4A já mandamos os bytes originais.
+        For WebM/Opus we convert to WAV in the app because the Model Serving
+        container uses libsndfile, which does not support WebM/Opus.
+        For WAV/MP3/M4A we send the original bytes as is.
         """
-        # Detecta WebM (header RIFF != WebM EBML 0x1A45DFA3)
+        # Detects WebM (RIFF header != WebM EBML 0x1A45DFA3)
         is_webm = audio_bytes[:4] == b"\x1a\x45\xdf\xa3"
         if is_webm:
             try:
                 send_bytes = webm_to_wav(audio_bytes, target_sr=16000)
             except Exception:
                 logger.exception(
-                    "Falha na conversão WebM->WAV (in=%d bytes)", len(audio_bytes)
+                    "WebM->WAV conversion failed (in=%d bytes)", len(audio_bytes)
                 )
                 raise
         else:
@@ -77,18 +77,18 @@ class WhisperClient:
                 dataframe_records=[payload],
             )
         except Exception:
-            logger.exception("Falha ao chamar endpoint %s", self.endpoint_name)
+            logger.exception("Failed to call endpoint %s", self.endpoint_name)
             raise
 
         preds = resp.predictions
-        # Schema 'simple': predictions = ["texto transcrito"]
+        # Schema 'simple': predictions = ["transcribed text"]
         # Schema 'rich':   predictions = [{text, language, duration}]
         if isinstance(preds, list) and preds:
             row = preds[0]
         elif isinstance(preds, dict):
             row = preds
         else:
-            raise RuntimeError(f"Resposta inesperada do endpoint: {preds!r}")
+            raise RuntimeError(f"Unexpected endpoint response: {preds!r}")
 
         if isinstance(row, str):
             return TranscriptionResult(text=row.strip(), language=language, duration=0.0)
