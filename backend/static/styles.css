@@ -1018,3 +1018,24 @@ button.ghost:hover:not(:disabled) {
 .decisao-btns .procedente { background: var(--db-green); }
 .fila-detalhe textarea { width: 100%; min-height: 56px; margin-top: 8px; background: var(--db-card); color: var(--db-text); border: 1px solid var(--db-border); border-radius: 6px; padding: 8px; font: inherit; font-size: 13px; }
 .fila-historico { font-size: 12px; color: var(--db-muted); margin-top: 6px; }
+
+/* Language switch (EN | PT) in the header: same address, the page reloads in the chosen language. */
+.lang-switch {
+  display: flex;
+  gap: 4px;
+  margin-left: 16px;
+  font-size: 12px;
+  letter-spacing: 1px;
+}
+.lang-switch a {
+  color: var(--db-muted);
+  text-decoration: none;
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--db-border);
+}
+.lang-switch a.active {
+  color: var(--db-text);
+  border-color: var(--db-muted);
+  font-weight: 600;
+}

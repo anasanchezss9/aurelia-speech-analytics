@@ -1,176 +1,156 @@
-# Aurélia · Chamados de falta e fraude
+# Aurélia · Missing-product claims and fraud
 
-**A mesma equipe de investigação passa a encontrar cerca de 85% do valor em fraude
-nos chamados de falta de produto, em vez de 52%: cerca de R$ 3,3 mi por ano na
-escala da Aurélia.** No teste, as mesmas 512 investigações acham 213 de 214 fraudes
-pela fila do modelo, contra 73 pela regra atual.
+Aurélia Cosméticos (fictitious) sells through one million independent consultants.
+When an order arrives with products missing, the consultant calls the contact
+center and Aurélia reimburses her. Some of these claims are fraud: the consultant
+received the products and says she didn't. Today an analyst listens to a sample of
+the calls, investigations are picked by claim value and recurrence, and they find
+half of the fraud value.
 
-A Aurélia Cosméticos (fictícia) vende por um milhão de consultoras. Quando um
-pedido chega com produto faltando, a consultora liga para a central, e a Aurélia
-ressarce. Parte desses chamados é fraude: a consultora recebeu e diz que não. Hoje
-um analista ouve uma amostra das ligações, a investigação é escolhida por valor e
-reincidência, e encontra metade do valor em fraude.
+This build replaces the sample with every call and the rule with a queue: it
+transcribes and structures each call, joins it with the order, the delivery and the
+consultant's history, scores each claim with a calibrated model and gives the
+analyst a queue ranked by fraud probability. The analyst's decision flows back to
+the lakehouse as a label.
 
-Este build troca a amostra por todas as ligações e a regra por uma fila: transcreve
-e estrutura cada ligação, junta com pedido, entrega e histórico, pontua cada chamado
-com um modelo calibrado e entrega ao analista uma fila em ordem de probabilidade de
-fraude. A decisão do analista volta para o lakehouse como rótulo.
+Everything runs on synthetic data: the company, the consultants, the orders, the
+calls and the numbers are fictitious.
 
-Tudo roda em dados sintéticos: a empresa, as consultoras, os pedidos, as ligações e
-os números são fictícios.
+> **Languages.** The app opens in English. The **EN | PT** switch in the header
+> changes the language at the same address (or use `?lang=pt`). The Portuguese
+> README is [README_pt.md](README_pt.md). The calls stay in Portuguese, because
+> Aurélia is a Brazilian company: the free text the LLM wrote about each call
+> (summary, next action, fraud indicators) is translated to English when the app
+> reads it in EN, and shown as written in PT. Table, column and code identifiers are
+> the same in both languages.
+>
+> This repository supersedes the earlier English-only repository
+> [aurelia-speech-analytics-en](https://github.com/anasanchezss9/aurelia-speech-analytics-en),
+> which keeps its history as a snapshot.
 
-https://github.com/user-attachments/assets/ce6e2df3-66d2-4979-9dec-02f391aeabbf
+One minute of the app ([video, MP4](docs/media/demo-investigation-queue.mp4)): the analyzed
+calls, the queue ranked by fraud probability, a case with the package weight, the
+consultant's history and the call signals, and the analyst's decision written to Lakebase.
 
-Um minuto de app: as ligações analisadas, a fila em ordem de probabilidade de fraude,
-o caso com peso da caixa, histórico e sinais da ligação, e a decisão do analista
-gravada no Lakebase. O mesmo vídeo está em
-[`docs/media/demo-fila-investigacao.mp4`](docs/media/demo-fila-investigacao.mp4).
+## Results
 
-## Resultado
-
-| Medida | Resultado |
+| Measure | Result |
 |---|---|
-| Transcrição (30 ligações de telefonia com gabarito) | 5,2% de erro de palavras; tipo do problema, suspeita de desvio e produtos 100% |
-| Número do pedido extraído da ligação | 80% (áudio) e 86,6% (texto); **100% e 97,7%** depois de conferir com o cadastro |
-| Modelo de fraude (teste temporal, 512 chamados) | PR-AUC 0,83 contra 0,18 do LLM sozinho; 88% de precisão nos 50 primeiros |
-| Mesmas 512 investigações, período de teste | política atual: 73 de 214 fraudes; **fila do modelo: 213 de 214** |
-| Fila aberta (564 chamados, gabarito) | 96% de fraude nos 50 primeiros; os 100 primeiros cobrem as 58 |
+| Transcription (30 telephony calls with ground truth) | 5.2% word error rate; problem type, diversion suspicion and products 100% |
+| Order number extracted from the call | 80% (audio) and ~86% (text); **100% and ~97.5%** after checking against the order records |
+| Fraud model (time-based test, 512 claims) | PR-AUC 0.83 vs 0.18 for the LLM alone; 88% precision in the top 50 |
+| Same 512 investigations, test period | current policy: 73 of 214 frauds; **model queue: 213 of 214** |
+| Open queue (564 claims, ground truth) | 96% fraud in the top 50; the top 100 cover all 58 |
 
-Na escala de um milhão de consultoras, a estimativa é passar de 52% para cerca de
-85% do valor em fraude encontrado com a mesma equipe, cerca de R$ 3,3 mi por ano
-(premissas no deck, `docs/deck-aurelia-chamados-falta.pdf`).
+At the scale of one million consultants, the estimate is going from 52% to about
+85% of the fraud value found with the same team, about R$ 3.3M a year (premises in
+the deck, `docs/deck-aurelia-missing-product-claims.pdf`).
 
-## Apresentação
+## Architecture
 
-- [`docs/deck-aurelia-chamados-falta.pdf`](docs/deck-aurelia-chamados-falta.pdf): o deck em
-  português, em PDF.
-- [`docs/apresentacao/`](docs/apresentacao/): o deck em HTML (slides em inglês) com a demo
-  completa em vídeo no slide 8 (2 min, legendas em português) e o pitch de cada slide nas notas.
-  O GitHub não abre HTML: baixe a pasta inteira (o vídeo e as `fontes/` ficam ao lado do
-  HTML) e abra o `deck-aurelia-en.html` no navegador. As setas passam os slides, `N` mostra as
-  notas e `F` põe em tela cheia.
+![Architecture: sources, Lakeflow pipeline, fraud model, app, Lakebase and Genie, with the analyst's decision flowing back as a label](docs/img/arquitetura.svg)
 
-## Arquitetura
-
-Uma jornada só: áudio, texto e tabelas operacionais sintéticas → **Lakeflow** (bronze,
-silver, gold) → **Unity Catalog** → **modelo de fraude** no Model Serving e **LLM** no
-pipeline → **Lakebase** (a fila e as decisões) → **app** do analista, com o **Genie**
-sobre as mesmas tabelas gold. A decisão do analista volta do Lakebase como rótulo.
-
-![Arquitetura: fontes, pipeline Lakeflow, modelo de fraude, app, Lakebase e Genie, com a decisão do analista voltando como rótulo](docs/img/arquitetura.svg)
-
-| Peça | Onde está | O que faz |
+| Piece | Where | What it does |
 |---|---|---|
-| Dados sintéticos | `dados_operacionais/`, `sintetico/` | mundo operacional (20 mil consultoras, 211 mil pedidos) e 30 ligações em áudio com gabarito |
-| Pipeline Lakeflow | `pipelines/declarative/` | bronze → silver → gold em SQL: transcrição, análise do LLM, features, fila, validação, agregados |
-| Modelo | `ml/` | três candidatos no mesmo teste, calibração, registro no UC, pontuação da fila |
-| Lakebase | `lakebase/` | fila para o app (synced table) e decisões do analista, replicadas de volta pelo CDF |
-| Genie | `genie/` | space da prevenção de perdas, com instruções e SQLs de exemplo testados |
-| App | `backend/` | portal FastAPI: fila de investigação, dashboard de ligações, upload |
-| Deploy | `databricks.yml` | bundle com o app, o pipeline e as permissões do app (job, volume, warehouse) |
+| Synthetic data | `dados_operacionais/`, `sintetico/` | operational world (20,000 consultants, 211,000 orders) and 30 audio calls with ground truth |
+| Lakeflow pipeline | `pipelines/declarative/` | bronze → silver → gold in SQL: transcription, LLM analysis, features, queue, validation, aggregates |
+| Model | `ml/` | three candidates on the same test, calibration, Unity Catalog registry, queue scoring |
+| Lakebase | `lakebase/` | queue for the app (synced table) and analyst decisions, replicated back through CDF |
+| Genie | `genie/` | loss-prevention space, with instructions and tested example SQL |
+| App | `backend/` | FastAPI portal: investigation queue, call dashboard, upload, EN/PT switch |
+| Deploy | `databricks.yml` | bundle with this app and its permissions (job, volume, warehouse, LLM endpoint) |
 
-Cada pasta tem um README com as decisões, os números e as armadilhas daquela peça.
+Each folder has a README with the decisions, the numbers and the pitfalls of that piece.
 
-## O app
+## The app
 
-**Fila de investigação.** Os chamados abertos em ordem de probabilidade de fraude.
-Ao abrir um caso, o analista vê o que sustenta o score — peso da caixa no CD e no
-hub, comprovante, histórico da consultora, os sinais no relato e o resumo da
-ligação — e registra a decisão, que vai para o Lakebase.
+**Investigation queue.** Open claims ranked by fraud probability. When the analyst
+opens a case, she sees what supports the score — package weight at the distribution
+center and at the last-mile hub, proof of delivery, the consultant's history, the
+signals in her account and the call summary — and records a decision, which goes to
+Lakebase.
 
-![Fila de investigação com um caso de risco alto aberto](docs/img/app-fila.png)
+![Investigation queue with a high-risk case open](docs/img/app-queue.png)
 
-**Dashboard das ligações.** O que o LLM extraiu de cada ligação, em áudio ou texto:
-tipo do problema, suspeita de desvio, sentimento, consultoras e produtos que mais
-aparecem.
+**Call dashboard.** What the LLM extracted from each call, audio or text: problem
+type, diversion suspicion, sentiment, and the consultants and products that come up
+most.
 
-![Dashboard das ligações analisadas](docs/img/app-dashboard.png)
+![Dashboard of the analyzed calls](docs/img/app-dashboard.png)
 
-## Como rodar
+## How to run
 
-No workspace `fevm-field-toolbox`, catálogo `field_toolbox_catalog`, schema
-`aurelia_speech`. Para outro workspace, troque `catalog`, `schema` e o perfil em
-`databricks.yml`.
+In the `fevm-field-toolbox` workspace, catalog `field_toolbox_catalog`, schema
+`aurelia_speech`. There the data, the pipeline, the job, the model, Lakebase and
+Genie are already up. To use another workspace, change `catalog`, `schema` and the
+profile in `databricks.yml`.
 
 ```bash
-# 1. Dados: o mundo operacional e as ligações em áudio
+# 1. Data: the operational world and the audio calls
 python dados_operacionais/gerar_dados.py --saida /tmp/aurelia      # ~15 s
-python dados_operacionais/checar_sinal.py --dados /tmp/aurelia     # confere a história
-#    suba /tmp/aurelia/* para o Volume operacional (o _gabarito vai para o Volume avaliacao)
-python sintetico/sintetizar.py --saida sintetico/audios            # ~10 min num Mac com MPS
-#    suba os WAVs para o Volume audio_landing
-#    rode dados_operacionais/gerar_transcricoes_texto.py no workspace (1.200 ligações em texto)
+python dados_operacionais/checar_sinal.py --dados /tmp/aurelia     # checks the story
+#    upload /tmp/aurelia/* to the operacional Volume (_gabarito goes to the avaliacao Volume)
+python sintetico/sintetizar.py --saida sintetico/audios            # ~10 min on a Mac with MPS
+#    upload the WAVs to the audio_landing Volume
+#    run dados_operacionais/gerar_transcricoes_texto.py in the workspace (1,200 text calls)
 
-# 2. Pipeline e app
+# 2. Pipeline and app
 databricks bundle deploy -t ft
-databricks pipelines start-update <id do pipeline aurelia-speech-lakeflow>
+databricks pipelines start-update <id of the aurelia-speech-lakeflow pipeline>
 
-# 3. Modelo, Lakebase e Genie
-#    rode ml/01_treinar_modelo.py e depois ml/02_pontuar_chamados.py no workspace
+# 3. Model, Lakebase and Genie
+#    run ml/01_treinar_modelo.py and then ml/02_pontuar_chamados.py in the workspace
 bash lakebase/criar_lakebase.sh field-toolbox
 python genie/criar_genie.py --profile field-toolbox --warehouse <id>
 
-# 4. App e permissões do service principal (role no Lakebase pela API: ver lakebase/README.md)
+# 4. App and the service principal's permissions (role in Lakebase through the API: see lakebase/README.md)
 databricks bundle run speech_analytics -t ft
 ```
 
-Depois disso, o job `aurelia-speech-diario` roda o pipeline, a pontuação e a
-sincronização da fila com o Lakebase, e o botão Processar do app dispara o mesmo job.
+After that, the `aurelia-speech-diario` job runs the pipeline, the scoring and the
+queue sync with Lakebase, and the app's Process button triggers the same job.
 
-## Como foi construído com IA
+## How it was built
 
-Ponto de partida: uma demo de speech analytics que eu já tinha feito (transcrição
-com Whisper e `ai_transcribe`, análise com `ai_query` e um portal de áudio), em cima
-da qual construí o mundo operacional, o pipeline de ponta a ponta, o modelo, o
-Lakebase, o Genie e a fila.
+Starting point: a speech analytics demo I had built before (transcription with
+Whisper and `ai_transcribe`, analysis with `ai_query` and an audio portal). On top of
+it I built the operational world, the end-to-end pipeline, the model, Lakebase,
+Genie and the queue. I used Cursor with Claude as a coding assistant and the
+Databricks CLI for every resource; each piece was run and measured in the workspace
+before the next one. The full account is in [docs/built-with-ai.md](docs/built-with-ai.md).
 
-O Cursor com o Claude foi o agente de código e operou o workspace pelo Databricks CLI;
-LLMs do workspace escreveram os roteiros e as transcrições sintéticas, e o Kokoro deu
-voz às ligações. O ciclo foi sempre o mesmo: eu defino o problema e o critério de
-aceite, o agente constrói e roda um passo, e o passo só fica se o número medido no
-workspace sustentar. Ferramentas, pedidos ao agente, prompts do produto e os pontos em
-que a IA errou e como foi pego estão em
-[`docs/construido-com-ia.md`](docs/construido-com-ia.md).
+The decisions that changed the result, all recorded in the folder READMEs:
 
-## Decisões e trade-offs
+- **Ground truth before prompts.** The 30 synthetic calls have the right answer, and
+  every change to the gold prompt is measured on every field. Defining the
+  categories took problem type from 23/30 to 30/30; the product list, added to fix
+  spelling, dropped missing products from 21 to 8 until I said what it was for.
+- **The package weight separates the causes.** Picking errors, in-transit theft and
+  fraud leave different marks on the scales at the distribution center and the hub;
+  the LLM has no way of knowing who took the products.
+- **Features only with what was known when the claim was opened**, and a time-based
+  test split by date. Splitting by position made the metric swing more than the
+  difference between models.
+- **The full model only wins with a real gain.** The signals in the consultant's
+  account separate fraud (17 of 19 with two or more signals were fraud), but
+  training has only 90 labeled claims with a call. The paired bootstrap of the gain
+  gave −0.022 to +0.021, so the score stayed operational; the signals go to the queue
+  as evidence, and the analyst's decisions produce the missing labels.
+- **Lakebase in both directions.** The app reads the queue and writes the decision to
+  Postgres; CDF brings each decision back as Delta in seconds.
+- **Cost.** Live recording with Whisper on GPU is off in this deploy; Lakebase and
+  serving scale to zero; transcription and LLM run once per call. The English
+  translation of the LLM text runs once per text and is cached by the app.
 
-As decisões que mudaram o resultado, todas registradas nos READMEs das pastas:
+## Caveats
 
-- **Gabarito antes de prompt.** As 30 ligações sintéticas têm a resposta certa, e
-  cada mudança no prompt do gold é medida em todos os campos. Definir as categorias
-  levou o tipo do problema de 23/30 para 30/30; a lista de produtos, posta para
-  corrigir grafia, derrubou os faltantes de 21 para 8 até dizer para que servia.
-- **O peso da caixa separa as causas.** Erro de separação, furto em trânsito e
-  fraude deixam marcas diferentes na balança do CD e do hub; o LLM não tem como saber
-  quem desviou.
-- **Feature só com o que se sabia na abertura do chamado**, e teste temporal cortado
-  por data. O corte por posição fazia a métrica oscilar mais que a diferença entre
-  modelos.
-- **O modelo completo só entra com ganho real.** Os sinais do relato da consultora
-  separam a fraude (17 de 19 com dois ou mais sinais eram fraude), mas o treino tem
-  só 90 chamados rotulados com ligação. O bootstrap pareado do ganho deu de -0,022 a
-  +0,021, e o score ficou operacional; os sinais vão para a fila como evidência, e as
-  decisões do analista geram os rótulos que faltam.
-- **Lakebase nos dois sentidos, em vez de o app consultar o warehouse.** O app lê a
-  fila em ~160 ms sem acordar um warehouse e grava a decisão numa tabela
-  transacional, só inserção, para auditoria; o CDF devolve cada decisão como Delta em
-  segundos. O custo é uma peça a mais para operar (roles, synced table, CDF).
-- **`ai_transcribe` em vez de Whisper em GPU.** Sem endpoint, chunking nem resample:
-  o WAV de telefonia entra direto no SQL, e o trecho mudo não vira alucinação. O
-  trade-off é ser Beta e não listar português oficialmente; o notebook de comparação
-  com o Whisper fica no repositório para decidir com o áudio do cliente.
-- **O LLM traz evidência, o modelo ordena.** A confiança que o LLM declara dá 0,18 de
-  PR-AUC; usá-la como score seria mais simples e muito pior. O gold extrai campos e
-  sinais, e quem decide a ordem é um modelo calibrado.
-- **Custo.** Gravação ao vivo com Whisper em GPU desligada neste deploy; Lakebase e
-  serving com scale-to-zero; transcrição e LLM uma vez por ligação.
-
-## Ressalvas
-
-- Dado sintético. A taxa de fraude, as ondas e as assinaturas de peso foram
-  plantadas pelo gerador, e o `_gabarito` só serve para medir. O número de uma
-  empresa real sai de uma PoC com o histórico dela.
-- `ai_transcribe` é Beta e não lista português oficialmente; funcionou no áudio de
-  telefonia sintético. O notebook `pipelines/comparacao/` compara com o Whisper.
-- O rótulo tem viés de seleção: só existe onde houve investigação, e a política
-  investiga mais o que é caro e reincidente.
+- Synthetic data. The fraud rate, the waves and the weight signatures were planted by
+  the generator, and `_gabarito` is only for measuring. A real company's number comes
+  from a PoC on its own history.
+- `ai_transcribe` is in Beta and does not officially list Portuguese; it worked on the
+  synthetic telephony audio. The `pipelines/comparacao/` notebook compares it with
+  Whisper.
+- The label has selection bias: it only exists where there was an investigation, and
+  the policy investigates expensive and recurring claims more.
+- The calls and the LLM analysis are in Portuguese; the English view translates the
+  free text at read time with the Foundation Model endpoint.

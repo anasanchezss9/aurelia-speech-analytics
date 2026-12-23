@@ -1,4 +1,4 @@
-"""Cliente para análise via LLM (Claude Sonnet 4.6 + AI Functions)."""
+"""Client for LLM-based analysis (Claude Sonnet 4.6 + AI Functions)."""
 
 from __future__ import annotations
 
@@ -10,19 +10,21 @@ from typing import Any
 import requests
 from databricks.sdk import WorkspaceClient
 
+from traducao import IDIOMA
+
 logger = logging.getLogger(__name__)
 
 
-# Schema JSON dinâmico — construído a partir das opções escolhidas pelo usuário.
+# Dynamic JSON schema — built from the options chosen by the user.
 PRESET_FIELDS: dict[str, dict[str, Any]] = {
     "sentiment": {
         "type": "string",
         "enum": ["positivo", "neutro", "negativo"],
-        "description": "Sentimento geral do cliente na ligação",
+        "description": "Overall customer sentiment on the call",
     },
     "emotion": {
         "type": "string",
-        "description": "Emoção predominante (ex.: frustração, alegria, raiva, tranquilidade)",
+        "description": "Predominant emotion (e.g., frustration, joy, anger, calm)",
     },
     "intent": {
         "type": "string",
@@ -34,30 +36,30 @@ PRESET_FIELDS: dict[str, dict[str, Any]] = {
             "elogio",
             "outro",
         ],
-        "description": "Intenção principal da ligação",
+        "description": "Main intent of the call",
     },
     "topics": {
         "type": "array",
         "items": {"type": "string"},
-        "description": "Tópicos/assuntos mencionados (até 5)",
+        "description": "Topics/subjects mentioned (up to 5)",
     },
     "churn_risk": {
         "type": "number",
         "minimum": 0,
         "maximum": 1,
-        "description": "Probabilidade de churn (0=baixo, 1=alto)",
+        "description": "Churn probability (0=low, 1=high)",
     },
     "compliance_ok": {
         "type": "boolean",
-        "description": "True se o agente seguiu o script obrigatório (saudação, gravação, LGPD)",
+        "description": "True if the agent followed the mandatory script (greeting, recording notice, LGPD)",
     },
     "summary": {
         "type": "string",
-        "description": "Resumo da ligação em até 3 frases",
+        "description": "Call summary in up to 3 sentences",
     },
     "next_action": {
         "type": "string",
-        "description": "Próxima ação recomendada para fechar o ciclo",
+        "description": "Recommended next action to close the loop",
     },
 }
 
@@ -78,15 +80,15 @@ class LLMClient:
         custom_questions: list[str] | None = None,
     ) -> dict[str, Any]:
         """
-        Roda análise sobre a transcrição.
+        Runs the analysis over the transcript.
 
-        - presets: lista de chaves em PRESET_FIELDS (ex. ['sentiment', 'intent'])
-        - custom_questions: perguntas livres do usuário (cada uma vira um campo
-          'q1', 'q2'... com resposta em string).
+        - presets: list of keys in PRESET_FIELDS (e.g. ['sentiment', 'intent'])
+        - custom_questions: the user's free-form questions (each one becomes a field
+          'q1', 'q2'... with a string answer).
         """
         custom_questions = custom_questions or []
 
-        # Monta o JSON Schema dinamicamente com base nas seleções
+        # Builds the JSON Schema dynamically from the selections
         properties: dict[str, Any] = {}
         required: list[str] = []
         for key in presets:
@@ -97,12 +99,12 @@ class LLMClient:
             field = f"q{i}"
             properties[field] = {
                 "type": "string",
-                "description": f"Resposta para a pergunta: {q}",
+                "description": f"Answer to the question: {q}",
             }
             required.append(field)
 
         if not properties:
-            return {"error": "Nenhuma análise selecionada."}
+            return {"error": "No analysis selected."}
 
         json_schema = {
             "type": "object",
@@ -111,7 +113,8 @@ class LLMClient:
             "additionalProperties": False,
         }
 
-        # Prompt: deixa explícito o que precisa retornar
+        # Prompt: makes explicit what must be returned
+        # The prompt text stays in Portuguese because the calls are in Portuguese.
         questions_block = ""
         if custom_questions:
             questions_block = "\n\nPERGUNTAS CUSTOMIZADAS (responda cada uma):\n" + "\n".join(
@@ -127,12 +130,19 @@ class LLMClient:
         )
 
         user_msg = f"TRANSCRIÇÃO:\n\"\"\"\n{transcript}\n\"\"\"{questions_block}"
+        # The UI language picks the language of the free-text answers; enum values
+        # stay as they are in the schema (they are data, not interface text).
+        if IDIOMA.get() == "en":
+            system_msg += (
+                " Write every free-text field (summaries, next actions, descriptions,"
+                " answers to custom questions) in English."
+            )
 
-        # A SDK do Databricks (.serving_endpoints.query) não expõe
-        # response_format/json_schema. Vamos direto na REST API com o token
-        # OAuth do app (auto-renovado pelo WorkspaceClient).
+        # The Databricks SDK (.serving_endpoints.query) does not expose
+        # response_format/json_schema. We call the REST API directly with the app's
+        # OAuth token (auto-refreshed by WorkspaceClient).
         host = self.w.config.host.rstrip("/")
-        token = self.w.config.authenticate()  # dict com Authorization header
+        token = self.w.config.authenticate()  # dict with the Authorization header
         url = f"{host}/serving-endpoints/{self.model}/invocations"
         payload = {
             "messages": [
@@ -154,7 +164,7 @@ class LLMClient:
         try:
             r = requests.post(url, json=payload, headers=token, timeout=60)
         except Exception:
-            logger.exception("Falha ao chamar LLM %s", self.model)
+            logger.exception("Failed to call LLM %s", self.model)
             raise
 
         if r.status_code >= 400:
@@ -164,10 +174,10 @@ class LLMClient:
         data = r.json()
         choices = data.get("choices") or []
         if not choices:
-            raise RuntimeError(f"LLM não retornou choices: {data}")
+            raise RuntimeError(f"LLM returned no choices: {data}")
         content = choices[0]["message"]["content"]
         try:
             return json.loads(content)
         except json.JSONDecodeError:
-            logger.warning("LLM retornou JSON inválido, devolvendo raw")
+            logger.warning("LLM returned invalid JSON, returning raw")
             return {"raw": content}

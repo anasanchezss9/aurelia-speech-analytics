@@ -18,13 +18,14 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from llm_client import PRESET_FIELDS, LLMClient
+from traducao import IDIOMA
 from fila_routes import router as fila_router
 from portal_routes import router as portal_router
 from whisper_client import WhisperClient
@@ -310,11 +311,25 @@ if STATIC_DIR.exists():
         name="static",
     )
 
+    @app.middleware("http")
+    async def idioma_da_requisicao(request: Request, call_next):
+        # ?lang=pt|en wins, then the idioma cookie, then English.
+        idioma = request.query_params.get("lang") or request.cookies.get("idioma") or "en"
+        token = IDIOMA.set("pt" if idioma == "pt" else "en")
+        try:
+            return await call_next(request)
+        finally:
+            IDIOMA.reset(token)
+
     @app.get("/")
-    def root():
-        index = STATIC_DIR / "index.html"
-        if index.exists():
-            return FileResponse(index)
-        return {"error": "index.html not found"}
+    def root(request: Request):
+        idioma = "pt" if (request.query_params.get("lang") or request.cookies.get("idioma")) == "pt" else "en"
+        index = STATIC_DIR / idioma / "index.html"
+        if not index.exists():
+            return {"error": "index.html not found"}
+        resposta = FileResponse(index)
+        # Keeps the choice for the API calls the page makes (LLM text follows it).
+        resposta.set_cookie("idioma", idioma, max_age=60 * 60 * 24 * 365, samesite="lax")
+        return resposta
 else:
     logger.warning("Pasta static/ não encontrada — rodando apenas API.")
