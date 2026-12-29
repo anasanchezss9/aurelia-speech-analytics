@@ -68,7 +68,7 @@ sobre as mesmas tabelas gold. A decisão do analista volta do Lakebase como rót
 | Pipeline Lakeflow | `pipelines/declarative/` | bronze → silver → gold em SQL: transcrição, análise do LLM, features, fila, validação, agregados |
 | Modelo | `ml/` | três candidatos no mesmo teste, calibração, registro no UC, pontuação da fila |
 | Lakebase | `lakebase/` | fila para o app (synced table) e decisões do analista, replicadas de volta pelo CDF |
-| Genie | `genie/` | space da prevenção de perdas, com instruções e SQLs de exemplo testados |
+| Genie | `genie/` | dois spaces da prevenção de perdas, EN (`criar_genie_en.py`) e PT (`criar_genie.py`), com instruções e SQLs de exemplo testados |
 | App | `backend/` | portal FastAPI: fila de investigação, dashboard de ligações, upload |
 | Deploy | `databricks.yml` | bundle com o app, o pipeline e as permissões do app (job, volume, warehouse) |
 
@@ -111,7 +111,8 @@ databricks pipelines start-update <id do pipeline aurelia-speech-lakeflow>
 # 3. Modelo, Lakebase e Genie
 #    rode ml/01_treinar_modelo.py e depois ml/02_pontuar_chamados.py no workspace
 bash lakebase/criar_lakebase.sh field-toolbox
-python genie/criar_genie.py --profile field-toolbox --warehouse <id>
+python genie/criar_genie.py --profile field-toolbox --warehouse <id> --pasta /Users/<voce>@<empresa>.com
+python genie/criar_genie_en.py --profile field-toolbox --warehouse <id> --pasta /Users/<voce>@<empresa>.com   # space em inglês
 
 # 4. App e permissões do service principal (role no Lakebase pela API: ver lakebase/README.md)
 databricks bundle run speech_analytics -t ft

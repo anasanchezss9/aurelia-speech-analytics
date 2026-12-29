@@ -56,7 +56,7 @@ the deck, `docs/deck-aurelia-missing-product-claims.pdf`).
 | Lakeflow pipeline | `pipelines/declarative/` | bronze → silver → gold in SQL: transcription, LLM analysis, features, queue, validation, aggregates |
 | Model | `ml/` | three candidates on the same test, calibration, Unity Catalog registry, queue scoring |
 | Lakebase | `lakebase/` | queue for the app (synced table) and analyst decisions, replicated back through CDF |
-| Genie | `genie/` | loss-prevention space, with instructions and tested example SQL |
+| Genie | `genie/` | two loss-prevention spaces, EN (`criar_genie_en.py`) and PT (`criar_genie.py`), with instructions and tested example SQL |
 | App | `backend/` | FastAPI portal: investigation queue, call dashboard, upload, EN/PT switch |
 | Deploy | `databricks.yml` | bundle with this app and its permissions (job, volume, warehouse, LLM endpoint) |
 
@@ -82,7 +82,7 @@ most.
 
 In the `fevm-field-toolbox` workspace, catalog `field_toolbox_catalog`, schema
 `aurelia_speech`. There the data, the pipeline, the job, the model, Lakebase and
-Genie are already up. To use another workspace, change `catalog`, `schema` and the
+Genie spaces (EN and PT) are already up. To use another workspace, change `catalog`, `schema` and the
 profile in `databricks.yml`.
 
 ```bash
@@ -101,7 +101,8 @@ databricks pipelines start-update <id of the aurelia-speech-lakeflow pipeline>
 # 3. Model, Lakebase and Genie
 #    run ml/01_treinar_modelo.py and then ml/02_pontuar_chamados.py in the workspace
 bash lakebase/criar_lakebase.sh field-toolbox
-python genie/criar_genie.py --profile field-toolbox --warehouse <id>
+python genie/criar_genie.py --profile field-toolbox --warehouse <id> --pasta /Users/<you>@<company>.com
+python genie/criar_genie_en.py --profile field-toolbox --warehouse <id> --pasta /Users/<you>@<company>.com   # English space
 
 # 4. App and the service principal's permissions (role in Lakebase through the API: see lakebase/README.md)
 databricks bundle run speech_analytics -t ft

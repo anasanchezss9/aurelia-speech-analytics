@@ -157,7 +157,7 @@ def main():
     ap.add_argument("--profile", default="field-toolbox")
     ap.add_argument("--warehouse", required=True)
     ap.add_argument("--space-id")
-    ap.add_argument("--pasta", default="/Users/<you>@<company>.com")
+    ap.add_argument("--pasta", required=True, help="pasta do workspace para o space, ex.: /Users/<voce>@<empresa>.com")
     a = ap.parse_args()
 
     for pergunta, sql in EXEMPLOS:
